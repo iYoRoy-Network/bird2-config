@@ -1,0 +1,44 @@
+---
+# Display labels for the numeric addressing fields used by node.yml.
+# Change labels here without changing the numeric values written to host vars.
+internal_regions:
+  1: Asia
+  2: Europe
+  4: North America
+
+tiers:
+  1: Backbone
+  2: IX
+  3: Backbone + IX
+  9: Node
+
+# Geographic choices are constrained by the selected internal region.
+# Country lists are intentionally explicit because some countries span more
+# than one geographic area or need a project-specific placement decision.
+geo_by_internal_region:
+  1:
+    regions:
+      ASIA_CENTRAL:
+        countries: [CHINA, RUSSIA]
+      ASIA_EAST:
+        countries: [CHINA, HONG_KONG, JAPAN, RUSSIA, TAIWAN]
+      ASIA_NORTH:
+        countries: [RUSSIA]
+      ASIA_SOUTH:
+        countries: [SINGAPORE]
+      ASIA_SOUTHEAST:
+        countries: [SINGAPORE]
+      ASIA_WEST:
+        countries: [RUSSIA]
+  2:
+    regions:
+      EUROPE:
+        countries: [FRANCE, GERMANY, NETHERLANDS, NORWAY, RUSSIA, SWITZERLAND, UNITED_KINGDOM]
+  4:
+    regions:
+      NA_CENTRAL:
+        countries: [CANADA, UNITED_STATES]
+      NA_EAST:
+        countries: [CANADA, UNITED_STATES]
+      NA_WEST:
+        countries: [CANADA, UNITED_STATES]
