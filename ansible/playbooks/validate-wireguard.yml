@@ -4,14 +4,29 @@
   strategy: free
   become: false
   check_mode: false
-  vars_files:
-    - "{{ wireguard_deploy.secrets_file }}"
   vars:
     wg_output_dir: "{{ wireguard_deploy.render_root }}/{{ inventory_hostname }}"
   tasks:
     - name: Skip hosts with WireGuard deploy disabled
       ansible.builtin.meta: end_host
       when: not (deploy.wireguard.enabled | default(wireguard_deploy.enabled | default(false)))
+
+    - name: Check optional WireGuard secrets file
+      delegate_to: localhost
+      ansible.builtin.stat:
+        path: "{{ wireguard_deploy.secrets_file }}"
+      register: wireguard_secrets_file
+
+    - name: Load optional WireGuard secrets
+      ansible.builtin.include_vars:
+        file: "{{ wireguard_deploy.secrets_file }}"
+      when: wireguard_secrets_file.stat.exists
+      no_log: true
+
+    - name: Set default WireGuard secrets
+      ansible.builtin.set_fact:
+        wireguard_secrets: "{{ {'private_keys': {}, 'preshared_keys': {}} | combine(wireguard_secrets | default({}), recursive=True) }}"
+      no_log: true
 
     - name: Load DN42 peer definitions
       ansible.builtin.include_tasks: ../tasks/load-dn42-peers.yml
