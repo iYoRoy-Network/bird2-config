@@ -111,7 +111,8 @@
               '--check-command', bird_deploy.check_command,
               '--reload-command', bird_deploy.reload_command]
              + ['--node', inventory_hostname]
-             + (bird_deploy.preserve_patterns | default([]) | map('regex_replace', '^(.*)$', '--preserve=\1') | list) }}
+             + (bird_deploy.preserve_patterns | default([]) | map('regex_replace', '^(.*)$', '--preserve=\1') | list)
+             + (['--defer-reload'] if bird_deploy_defer_reload | default(false) | bool else []) }}
 
     - name: Remove successful BIRD deployment staging
       ansible.builtin.file:

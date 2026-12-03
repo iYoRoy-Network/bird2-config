@@ -18,6 +18,34 @@ WG = plugin("wireguard_deploy", "files")
 
 
 class DeploymentTests(unittest.TestCase):
+    def test_bird_deferred_reload_promotes_validated_tree_without_reloading(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            live, stage = root / "live", root / "stage"
+            live.mkdir()
+            stage.mkdir()
+            (live / "old.conf").write_text("old")
+            (live / "secrets.conf").write_text("secret")
+            (stage / "bird.conf").write_text("valid new tree")
+            args = argparse.Namespace(
+                live_dir=str(live), staging_dir=str(stage), backup_dir=str(root / "backup"),
+                file=None, remove=False, dry_run=False, preserve=["secrets.conf"],
+                check_command="parse", reload_command="reload", defer_reload=True,
+            )
+            calls = []
+
+            def run(command, directory):
+                calls.append((command, Path(directory)))
+
+            with patch.object(BIRD, "run", side_effect=run):
+                result = BIRD.apply(args)
+
+            self.assertEqual(calls, [("parse", stage), ("parse", live)])
+            self.assertTrue((live / "bird.conf").is_file())
+            self.assertFalse((live / "old.conf").exists())
+            self.assertEqual((live / "secrets.conf").read_text(), "secret")
+            self.assertTrue(result["reload_deferred"])
+
     def test_wireguard_orphaned_interface_is_stopped_with_previous_config(self):
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory) / "intra_hkg03.conf"

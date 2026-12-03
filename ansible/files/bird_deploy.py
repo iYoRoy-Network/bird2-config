@@ -54,7 +54,8 @@ def apply(args):
                     shutil.rmtree(path) if path.is_dir() else path.unlink()
             shutil.copytree(stage, live, dirs_exist_ok=True)
         run(args.check_command, live)
-        run(args.reload_command, live)
+        if not getattr(args, "defer_reload", False):
+            run(args.reload_command, live)
     except Exception:
         if args.file:
             for relative in (args.file, "manifest.json"):
@@ -69,9 +70,15 @@ def apply(args):
                 shutil.copytree(backup, live)
         if existed:
             run(args.check_command, live)
-            run(args.reload_command, live)
+            if not getattr(args, "defer_reload", False):
+                run(args.reload_command, live)
         raise
-    return {"changed": True, "file": args.file, "backup": str(backup)}
+    return {
+        "changed": True,
+        "file": args.file,
+        "backup": str(backup),
+        "reload_deferred": getattr(args, "defer_reload", False),
+    }
 
 
 def main():
@@ -82,6 +89,8 @@ def main():
     parser.add_argument("--node", help="Require a sealed artifact for this node")
     parser.add_argument("--remove", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--defer-reload", action="store_true",
+                        help="Promote the validated config without reconfiguring the running daemon")
     parser.add_argument("--preserve", action="append", default=[])
     parser.add_argument("--check-command", default="bird -p -c bird.conf")
     parser.add_argument("--reload-command", default="birdc -v configure")
