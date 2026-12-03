@@ -179,12 +179,27 @@
             - bird_domain_files.iana | length > 0
             - (iana | irr_queries) | length > 0
 
+        - name: Detect local BIRD validator
+          delegate_to: localhost
+          ansible.builtin.shell: command -v bird
+          register: local_bird_validator
+          changed_when: false
+          failed_when: false
+
         - name: Validate complete staged BIRD configuration
           delegate_to: localhost
           ansible.builtin.command: bird -p -c bird.conf
           args:
             chdir: "{{ node_output_dir }}"
           changed_when: false
+          when: local_bird_validator.rc == 0
+
+        - name: Report deferred BIRD syntax validation
+          ansible.builtin.debug:
+            msg: >-
+              Local BIRD binary is unavailable; syntax validation will be required
+              on the target during deployment.
+          when: local_bird_validator.rc != 0
 
         - name: Seal and publish complete BIRD artifact
           delegate_to: localhost
