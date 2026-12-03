@@ -232,7 +232,8 @@ def irr_defines(snapshot, queries):
     lines = []
     for name in queries:
         values = sets[name]
-        if not values or any(type(asn) is not int or not 1 <= asn <= 4294967295 for asn in values):
+        if not values or any(not isinstance(asn, int) or isinstance(asn, bool) or not 1 <= asn <= 4294967295
+                             for asn in values):
             raise AnsibleFilterError("Invalid/empty IRR ASN list for %s" % name)
         lines.append("define %s = [%s];" % (name, ", ".join(map(str, sorted(set(values))))))
     return "\n".join(lines) + "\n"

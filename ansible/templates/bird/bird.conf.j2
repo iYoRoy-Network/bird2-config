@@ -2,6 +2,8 @@
 log syslog all;
 
 {% endif %}
+router id {{ derived_intra_loopback_v4 }};
+
 # community vocabulary (see group_vars/all/communities.yml)
 {% for _name, _value in bgp_community.items() %}
 define COMM_{{ _name }} = {{ _value }};

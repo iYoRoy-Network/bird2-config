@@ -54,6 +54,17 @@ class ArtifactTests(unittest.TestCase):
         with self.assertRaises(AnsibleFilterError):
             INTENT.irr_queries({"peers": [peer, {**peer, "as_set": "AS-OTHER"}]})
 
+    def test_irr_defines_accepts_int_subclasses_but_not_booleans(self):
+        class TaggedInt(int):
+            pass
+
+        queries = {"peer_65000_as_set": "AS-TEST"}
+        snapshot = {"queries": queries, "sets": {"peer_65000_as_set": [TaggedInt(65000)]}}
+        self.assertEqual(INTENT.irr_defines(snapshot, queries), "define peer_65000_as_set = [65000];\n")
+        snapshot["sets"]["peer_65000_as_set"] = [True]
+        with self.assertRaises(AnsibleFilterError):
+            INTENT.irr_defines(snapshot, queries)
+
     def test_failed_publish_restores_previous_artifact(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
