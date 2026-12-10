@@ -1,0 +1,58 @@
+---
+- name: Detect local Tinc configuration validator
+  delegate_to: localhost
+  ansible.builtin.shell: command -v tinc
+  register: local_tinc_validator
+  changed_when: false
+  failed_when: false
+
+- name: Check every enabled Tinc instance has required files
+  delegate_to: localhost
+  ansible.builtin.stat:
+    path: "{{ tinc_validation_dir }}/{{ tinc_file.0 }}/{{ tinc_file.1 }}"
+  register: tinc_instance_files
+  loop: "{{ effective_tinc_identity.instances | default([]) | map(attribute='network') | product(['tinc.conf', 'rsa_key.priv', 'tinc-up']) | list }}"
+  loop_control:
+    loop_var: tinc_file
+    label: "{{ tinc_file.0 }}/{{ tinc_file.1 }}"
+  when: effective_tinc_identity is not none
+
+- name: Require Tinc instance files
+  ansible.builtin.assert:
+    quiet: true
+    that:
+      - tinc_file.stat.exists
+      - tinc_file.stat.isreg
+    fail_msg: "Missing rendered Tinc file {{ tinc_file.tinc_file.0 }}/{{ tinc_file.tinc_file.1 }} for {{ inventory_hostname }}."
+  loop: "{{ tinc_instance_files.results | default([]) }}"
+  loop_control:
+    loop_var: tinc_file
+    label: "{{ tinc_file.tinc_file.0 }}/{{ tinc_file.tinc_file.1 }}"
+  when: effective_tinc_identity is not none
+
+- name: Run Tinc configuration fsck
+  delegate_to: localhost
+  ansible.builtin.command:
+    argv:
+      - tinc
+      - -c
+      - "{{ tinc_validation_dir }}"
+      - -n
+      - "{{ tinc_instance.network }}"
+      - fsck
+  changed_when: false
+  no_log: true
+  loop: "{{ effective_tinc_identity.instances | default([]) }}"
+  loop_control:
+    loop_var: tinc_instance
+    label: "{{ tinc_instance.interface }}"
+  when:
+    - effective_tinc_identity is not none
+    - local_tinc_validator.rc == 0
+
+- name: Report deferred Tinc configuration validation
+  ansible.builtin.debug:
+    msg: "Local tinc CLI is unavailable; configuration fsck will be needed on a tinc-enabled target."
+  when:
+    - effective_tinc_identity is not none
+    - local_tinc_validator.rc != 0

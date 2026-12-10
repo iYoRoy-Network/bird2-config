@@ -1,0 +1,12 @@
+---
+- name: Run wg-quick strip validation
+  delegate_to: localhost
+  ansible.builtin.command: "wg-quick strip ./{{ wg_interface.name }}.conf"
+  args:
+    chdir: "{{ wireguard_validation_dir }}"
+  changed_when: false
+  no_log: true
+  loop: "{{ effective_wireguard_interfaces }}"
+  loop_control:
+    loop_var: wg_interface
+    label: "{{ wg_interface.name }}"

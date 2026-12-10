@@ -128,6 +128,11 @@
                 label: "{{ tinc_instance.interface }}"
 
 
+        - name: Validate staged Tinc files and configuration
+          ansible.builtin.include_tasks: ../tasks/validate-tinc-config.yml
+          vars:
+            tinc_validation_dir: "{{ tinc_output_dir }}"
+
         - name: Seal and publish complete Tinc artifact
           delegate_to: localhost
           ansible.builtin.command:

@@ -85,6 +85,9 @@
               private_keys={{ required_wireguard_private_key_refs | difference(wireguard_secrets.private_keys.keys() | list) }},
               preshared_keys={{ required_wireguard_preshared_key_refs | difference(wireguard_secrets.preshared_keys.keys() | default([]) | list) }}
 
+        - name: Validate effective WireGuard interface data
+          ansible.builtin.include_tasks: ../tasks/validate-wireguard-intent.yml
+
         - name: Render WireGuard interface configs
           delegate_to: localhost
           ansible.builtin.template:
@@ -98,15 +101,9 @@
             label: "{{ wg_interface.name }}"
 
         - name: Validate staged WireGuard syntax
-          delegate_to: localhost
-          ansible.builtin.command: "wg-quick strip ./{{ wg_interface.name }}.conf"
-          args:
-            chdir: "{{ wg_output_dir }}"
-          changed_when: false
-          no_log: true
-          loop: "{{ effective_wireguard_interfaces }}"
-          loop_control:
-            loop_var: wg_interface
+          ansible.builtin.include_tasks: ../tasks/validate-wireguard-syntax.yml
+          vars:
+            wireguard_validation_dir: "{{ wg_output_dir }}"
 
         - name: Seal and publish complete WireGuard artifact
           delegate_to: localhost

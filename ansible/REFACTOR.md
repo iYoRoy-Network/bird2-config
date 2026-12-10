@@ -119,12 +119,19 @@ This is the only step requiring `bgpq4` and IRR network access. A snapshot whose
 query mapping differs from current peer intent fails rendering. Membership
 freshness is an operational choice; snapshots do not expire automatically.
 
-Both renderers build in a temporary directory, validate there, and only then
-publish. A failed build preserves the previous published artifact and cleans up
-the temporary files. Publishing uses locked directory renames with recovery;
+All three renderers build in a temporary directory, validate there, and only
+then publish. A failed build preserves the previous published artifact and
+cleans up the temporary files. Publishing uses locked directory renames with recovery;
 the two renames are not a zero-gap atomic exchange. Do not run render and
 deployment concurrently: a racing upload will fail its remote manifest check
 if it captures inconsistent contents.
+
+The `site.yml` workflow renders BIRD, WireGuard, and Tinc before applying
+network interfaces, WireGuard, Tinc, and BIRD. Each renderer runs its input,
+secret, and component syntax/configuration checks against the staged artifact
+before publishing it. The standalone `validate*.yml` playbooks remain available
+to recheck already published artifacts; the full workflow does not run a second
+validation pass between renderers.
 
 Each `manifest.json` records node, component, source Git revision, source digest,
 dirty state, and file digests. Source digests cover tracked and untracked Ansible
@@ -135,9 +142,10 @@ signature. Scoped updates invalidate the old full-tree live manifest.
 
 ## Local Checks
 
-Use Python 3.10+ and `pip install -r ansible/requirements-dev.txt`. `bird` and
-`birdc` are required for BIRD verification, and `wg-quick` for WireGuard syntax
-checks. Missing binaries now fail render/validation instead of skipping checks.
+Use Python 3.10+ and `pip install -r ansible/requirements-dev.txt`. `wg-quick`
+is required for WireGuard syntax checks. A local `bird` or `tinc` binary enables
+their deeper syntax checks; when unavailable, those checks are deferred to the
+remote deployment where applicable.
 Set `ANSIBLE_STDOUT_CALLBACK=default` when `community.general` is unavailable.
 Provide the ignored local BIRD/WireGuard secret files for the normal workflow:
 
@@ -148,6 +156,12 @@ ansible-playbook -i ansible/inventory.yml ansible/playbooks/validate.yml
 ansible-playbook -i ansible/inventory.yml ansible/playbooks/render-wireguard.yml
 ansible-playbook -i ansible/inventory.yml ansible/playbooks/validate-wireguard.yml
 ```
+
+For a complete local build and remote apply, use `ansible/playbooks/site.yml`
+with the production inventory. To render without applying changes, run the
+three `render*.yml` playbooks in the same order as `site.yml`; each publishes
+only after its staged output passes its built-in checks. Run a standalone
+`validate*.yml` playbook when auditing an artifact that was rendered earlier.
 
 Outputs are `.rendered/<node>` and `.rendered-wireguard/<node>`. The local
 inventory excludes production connectivity, and tunnel endpoints are independent

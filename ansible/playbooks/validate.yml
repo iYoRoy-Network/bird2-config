@@ -34,40 +34,10 @@
         bird_secrets: "{{ {'bgp_passwords': {}} | combine(bird_secrets | default({}), recursive=True) }}"
       no_log: true
 
-    - name: Validate BIRD community input
-      ansible.builtin.include_tasks: ../tasks/validate-bird-community-input.yml
+    - name: Validate BIRD policy input and referenced secrets
+      ansible.builtin.include_tasks: ../tasks/validate-bird-input.yml
 
-    - name: Require IANA BGP password secrets
-      ansible.builtin.assert:
-        quiet: true
-        that:
-          - session.password_ref is not defined or bird_secrets.bgp_passwords[session.password_ref] is defined
-        fail_msg: "Missing BIRD BGP password secret for {{ inventory_hostname }} {{ session.protocol }}."
-      loop: "{{ (iana.upstreams4 | default([])) + (iana.upstreams6 | default([])) + (iana.downstreams | default([])) }}"
-      loop_control:
-        loop_var: session
-        label: "{{ session.protocol }}"
-      when: iana.enabled | default(false)
-      no_log: true
-
-    - name: Detect local BIRD validator
-      delegate_to: localhost
-      ansible.builtin.shell: command -v bird
-      register: local_bird_validator
-      changed_when: false
-      failed_when: false
-
-    - name: Run BIRD parse-only validation
-      delegate_to: localhost
-      ansible.builtin.command: bird -p -c bird.conf
-      args:
-        chdir: "{{ node_output_dir }}"
-      changed_when: false
-      when: local_bird_validator.rc == 0
-
-    - name: Report deferred BIRD syntax validation
-      ansible.builtin.debug:
-        msg: >-
-          Local BIRD binary is unavailable; syntax validation will be required
-          on the target during deployment.
-      when: local_bird_validator.rc != 0
+    - name: Validate published BIRD syntax
+      ansible.builtin.include_tasks: ../tasks/validate-bird-syntax.yml
+      vars:
+        bird_validation_dir: "{{ node_output_dir }}"
