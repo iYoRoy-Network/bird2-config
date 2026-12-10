@@ -60,9 +60,11 @@ with reachable endpoints.
 must be installed. The script refuses to overwrite existing host directories
 or inventory hosts.
 
-To move one intra link to Tinc, set `transport: tinc` and a per-peer
-`tinc.listen_port` on both reciprocal entries. Both nodes need their generated
-Tinc identity and reachable endpoint configuration; for a NATed endpoint,
+To move one intra link to Tinc, set `transport: tinc` on both reciprocal
+entries. The listener port is derived from the remote node's confederation ASN;
+set `tinc.listen_port` only when a manual override is needed. Both nodes need
+their generated Tinc identity and reachable endpoint configuration; for a
+NATed endpoint,
 mark the NAT-side peer `tinc.passive: true` so the reachable side initiates.
 The full `site.yml` workflow renders and manages one `tinc-peer@...` systemd
 service and TUN interface per selected peer. Permit the configured listener TCP port

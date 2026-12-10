@@ -248,15 +248,13 @@ class IntentTests(unittest.TestCase):
                 "node": {"tier": 1, "region": 2, "node_id": 1,
                          "wireguard": {"endpoint_host": "a.example", "public_key": "wg-a"},
                          "tinc": {"public_key": "tinc-a"}},
-                "intra": {"auto_confed_peers": [{"node": "fra03-de", "transport": "tinc",
-                                                   "tinc": {"listen_port": 25001}}]},
+                "intra": {"auto_confed_peers": [{"node": "fra03-de", "transport": "tinc"}]},
             },
             "fra03-de": {
                 "node": {"tier": 1, "region": 2, "node_id": 3,
                          "wireguard": {"endpoint_host": "b.example", "public_key": "wg-b"},
                          "tinc": {"public_key": "tinc-b"}},
-                "intra": {"auto_confed_peers": [{"node": "fra01-de", "transport": "tinc",
-                                                   "tinc": {"listen_port": 25003}}]},
+                "intra": {"auto_confed_peers": [{"node": "fra01-de", "transport": "tinc"}]},
             },
         }
         defaults = intent_defaults()
@@ -267,10 +265,16 @@ class IntentTests(unittest.TestCase):
         self.assertEqual(instance["interface"], "intra_fra03")
         self.assertEqual(instance["node"], "fra03_de")
         self.assertEqual(instance["network"], "bird2pair_fra01_de_fra03_de")
-        self.assertEqual(instance["listen_port"], 25001)
+        self.assertEqual(instance["listen_port"], 21203)
         self.assertEqual(instance["endpoint_host"], "b.example")
-        self.assertEqual(instance["endpoint_port"], 25003)
+        self.assertEqual(instance["endpoint_port"], 21201)
         self.assertEqual(intent["intra_ibgp_sessions"][0]["neighbor"]["interface"], "intra_fra03")
+
+        hosts["fra01-de"]["intra"]["auto_confed_peers"][0].setdefault("tinc", {})["listen_port"] = 25001
+        hosts["fra03-de"]["intra"]["auto_confed_peers"][0].setdefault("tinc", {})["listen_port"] = 25003
+        overridden = INTENT.materialize_intent(hosts["fra01-de"], hosts, "fra01-de", defaults)
+        self.assertEqual(overridden["tinc_identity"]["instances"][0]["listen_port"], 25001)
+        self.assertEqual(overridden["tinc_identity"]["instances"][0]["endpoint_port"], 25003)
 
         hosts["fra03-de"]["intra"]["auto_confed_peers"][0]["transport"] = "wireguard"
         with self.assertRaisesRegex(AnsibleFilterError, "transport mismatch"):

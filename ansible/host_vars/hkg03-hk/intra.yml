@@ -4,8 +4,6 @@ intra:
   auto_confed_peers:
     - node: hkg01-hk
       transport: tinc
-      tinc:
-        listen_port: 25003
       bgp:
         ipv4:
           import_policy: full

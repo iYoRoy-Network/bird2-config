@@ -16,7 +16,6 @@ intra:
     - node: hkg03-hk
       transport: tinc
       tinc:
-        listen_port: 25001
         passive: true
       bgp:
         ipv4:
