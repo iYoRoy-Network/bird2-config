@@ -72,3 +72,21 @@ through the node firewall before deploying. This initial integration targets
 Tinc 1.0.x and its RSA identity; Tinc 1.1 uses SPTPS by default and requires an
 additional Ed25519 identity, so deployment rejects it until that key model is
 implemented.
+
+## Bootstrapping a remote node
+
+After adding a real SSH address to `ansible/inventory.production.yml`, initialize
+the node explicitly with:
+
+```sh
+.venv/bin/ansible-playbook -i ansible/inventory.production.yml \
+  ansible/playbooks/bootstrap-node.yml --limit roam01
+```
+
+This playbook is separate from `site.yml` and must be invoked manually. It
+connects to one selected remote Debian 12 or 13 node, installs Python if needed
+for Ansible, installs `bird2` from the CZ.NIC Labs BIRD 2 repository and
+`wireguard-tools`, and persists IPv4/IPv6 forwarding and IPv4 reverse-path
+filter settings in `/etc/sysctl.d/99-forward.conf`. Review the generated node
+configuration and inventory before running it; the SSH host must be reachable
+and permit root escalation.

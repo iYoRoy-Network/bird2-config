@@ -1,0 +1,97 @@
+---
+- name: Bootstrap one Debian routing node
+  hosts: bird_nodes
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Require exactly one selected remote production node
+      ansible.builtin.assert:
+        that:
+          - ansible_play_hosts_all | length == 1
+          - ansible_host is defined
+          - ansible_host != 'CHANGEME'
+          - ansible_connection | default('ssh') != 'local'
+        fail_msg: >-
+          Select exactly one remote node with --limit and use the production
+          inventory before bootstrapping.
+      run_once: true
+
+    - name: Install Python for Ansible on a minimal Debian host
+      ansible.builtin.raw: >-
+        if [ ! -r /etc/debian_version ]; then
+          echo 'This bootstrap playbook supports Debian only.' >&2; exit 1;
+        fi;
+        if ! command -v python3 >/dev/null || ! python3 -c 'import apt' >/dev/null 2>&1; then
+          export DEBIAN_FRONTEND=noninteractive;
+          apt-get update && apt-get install -y python3 python3-apt python3-debian;
+        else
+          echo BOOTSTRAP_PYTHON_PRESENT;
+        fi
+      register: bootstrap_python
+      changed_when: "'BOOTSTRAP_PYTHON_PRESENT' not in bootstrap_python.stdout"
+
+    - name: Gather system facts
+      ansible.builtin.setup:
+
+    - name: Require Debian 12 or Debian 13
+      ansible.builtin.assert:
+        that:
+          - ansible_distribution == 'Debian'
+          - ansible_distribution_major_version in ['12', '13']
+        fail_msg: >-
+          Bootstrap supports Debian 12 (Bookworm) and Debian 13 (Trixie);
+          found {{ ansible_distribution }} {{ ansible_distribution_version }}.
+
+    - name: Install packages needed for the CZ.NIC repository and WireGuard tools
+      ansible.builtin.apt:
+        name:
+          - apt-transport-https
+          - ca-certificates
+          - wget
+          - lsb-release
+          - python3-debian
+          - wireguard-tools
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Install the CZ.NIC Labs repository signing key
+      ansible.builtin.get_url:
+        url: https://pkg.labs.nic.cz/gpg
+        dest: /usr/share/keyrings/cznic-labs-pkg.gpg
+        mode: "0644"
+
+    - name: Configure the CZ.NIC BIRD 2 repository
+      ansible.builtin.deb822_repository:
+        name: cznic-labs-bird2
+        types: [deb]
+        uris: https://pkg.labs.nic.cz/bird2
+        suites: "{{ ansible_distribution_release }}"
+        components: [main]
+        signed_by: /usr/share/keyrings/cznic-labs-pkg.gpg
+        state: present
+        update_cache: true
+
+    - name: Install BIRD 2
+      ansible.builtin.apt:
+        name: bird2
+        state: present
+
+    - name: Persist IPv4 and IPv6 forwarding settings
+      ansible.builtin.copy:
+        dest: /etc/sysctl.d/99-forward.conf
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          net.ipv4.ip_forward=1
+          net.ipv6.conf.default.forwarding=1
+          net.ipv6.conf.all.forwarding=1
+          net.ipv4.conf.default.rp_filter=0
+          net.ipv4.conf.all.rp_filter=0
+      register: forwarding_sysctl
+
+    - name: Apply forwarding settings
+      ansible.builtin.command:
+        cmd: sysctl -p /etc/sysctl.d/99-forward.conf
+      when: forwarding_sysctl.changed
