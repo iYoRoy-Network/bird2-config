@@ -83,7 +83,7 @@ def main():
     parser.add_argument("directory", type=Path)
     parser.add_argument("--seal", action="store_true")
     parser.add_argument("--node")
-    parser.add_argument("--kind", choices=["bird", "wireguard"])
+    parser.add_argument("--kind", choices=["bird", "wireguard", "tinc"])
     parser.add_argument("--source-root")
     parser.add_argument("--publish")
     args = parser.parse_args()

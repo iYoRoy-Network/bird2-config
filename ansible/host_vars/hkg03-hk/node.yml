@@ -11,5 +11,18 @@ node:
     public_key: gNiB+ZAfvxIthwuCLUxZ9QS/RYWyp0OW4rsdODm+NXc=
   node_token: "872c"
   public_ipv6_prefix: "2a14:7583:f224::/48"
+  tinc:
+    public_key: |
+      -----BEGIN RSA PUBLIC KEY-----
+      MIIBigKCAYEAtm7tcEWg/u9psSVqjnvhJHnOhI4VLFDX/Btuf8SLKuhx12itRvNV
+      0DOcnbYo69ZatQOvq9hZ1cOML0punV+5bg0NlTQXkN6h923kTR7VKRIRe/31emSv
+      +kJJav4AyMDkFn4D/KDCXreQ8OZowsi4qtqemNV/Tqtrcsc/N9ENryRSJh0uffkU
+      /4AsmrTfhvRh6jaRs+/RQ1BsgEDBmJ+viWA66bUTPvcGibaGfcjOHaQns0xhP6nw
+      zkvza2Qgax+l9csIuasDFlihS5NB5tXQHZC6Gp+7X3ycS75k0x7577e3wH2mVt5x
+      xUL0QA/494O68dTyEwKvXPLL4RYOdxeyHamX/whrCwvykp8u8Kza/+HFvCQRs6hW
+      +Lq/4CSBDcFEAcZ+A0icfwszcb8JH7ucTkN+TOrCWp9SD5LRdUGIGP+hXM8FArmX
+      /yamsm5yU7OjTGVyl+1MqCfRIJ2WSwNE5PWRbDRYguxfq5wDBODrC5bvVvrxZHdy
+      UHKEv16yOO2xAgMBAAE=
+      -----END RSA PUBLIC KEY-----
   peering:
     enabled: false

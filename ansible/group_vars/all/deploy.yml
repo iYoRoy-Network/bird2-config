@@ -17,3 +17,8 @@ wireguard_deploy:
   staging_parent: /var/tmp/bird2-configuration-wireguard
   backup_parent: /var/backups/bird2-configuration-wireguard
   secrets_file: '{{ inventory_dir }}/secrets/wireguard.yml'
+
+tinc_deploy:
+  enabled: true
+  render_root: '{{ inventory_dir }}/../.rendered-tinc'
+  secrets_file: '{{ inventory_dir }}/secrets/tinc.yml'

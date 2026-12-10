@@ -1,0 +1,152 @@
+- name: Render Tinc point-to-point configs locally
+  hosts: bird_nodes
+  gather_facts: false
+  strategy: free
+  become: false
+  check_mode: false
+  vars:
+    tinc_output_dir: "{{ tinc_render_stage.path }}"
+  tasks:
+    - name: Derive node addressing variables
+      ansible.builtin.include_tasks: ../tasks/derive-node-addressing.yml
+
+    - name: Materialize domain intent variables
+      ansible.builtin.include_tasks: ../tasks/materialize-domain-intent.yml
+
+    - name: Check optional Tinc secrets file
+      delegate_to: localhost
+      ansible.builtin.stat:
+        path: "{{ tinc_deploy.secrets_file }}"
+      register: tinc_secrets_file
+
+    - name: Load optional Tinc secrets
+      delegate_to: localhost
+      ansible.builtin.include_vars:
+        file: "{{ tinc_deploy.secrets_file }}"
+      when: tinc_secrets_file.stat.exists
+      no_log: true
+
+    - name: Set default Tinc secrets
+      ansible.builtin.set_fact:
+        tinc_secrets: "{{ {'private_keys': {}} | combine(tinc_secrets | default({}), recursive=True) }}"
+      no_log: true
+
+    - name: Require private key for each enabled Tinc node
+      ansible.builtin.assert:
+        quiet: true
+        that:
+          - tinc_identity is none or tinc_secrets.private_keys[inventory_hostname] is defined
+        fail_msg: "Missing tinc_secrets.private_keys[{{ inventory_hostname }}]."
+      vars:
+        tinc_identity: "{{ effective_tinc_identity }}"
+
+    - name: Ensure Tinc render parent exists
+      delegate_to: localhost
+      ansible.builtin.file:
+        path: "{{ tinc_deploy.render_root }}"
+        state: directory
+        mode: '0700'
+
+    - name: Allocate isolated Tinc render directory
+      delegate_to: localhost
+      ansible.builtin.tempfile:
+        state: directory
+        path: "{{ tinc_deploy.render_root }}"
+        prefix: ".{{ inventory_hostname }}-"
+      register: tinc_render_stage
+
+    - name: Build and publish validated Tinc artifact
+      block:
+        - name: Render enabled Tinc peer instances
+          when: effective_tinc_identity is not none
+          block:
+            - name: Create Tinc instance directories
+              delegate_to: localhost
+              ansible.builtin.file:
+                path: "{{ tinc_output_dir }}/{{ tinc_instance.network }}/hosts"
+                state: directory
+                mode: '0700'
+              loop: "{{ effective_tinc_identity.instances }}"
+              loop_control:
+                loop_var: tinc_instance
+                label: "{{ tinc_instance.interface }}"
+
+            - name: Render Tinc instance configuration
+              delegate_to: localhost
+              ansible.builtin.template:
+                src: ../templates/tinc/tinc.conf.j2
+                dest: "{{ tinc_output_dir }}/{{ tinc_instance.network }}/tinc.conf"
+                mode: '0600'
+              loop: "{{ effective_tinc_identity.instances }}"
+              loop_control:
+                loop_var: tinc_instance
+                label: "{{ tinc_instance.interface }}"
+
+            - name: Render local and remote Tinc host identities
+              delegate_to: localhost
+              ansible.builtin.template:
+                src: ../templates/tinc/host.j2
+                dest: "{{ tinc_output_dir }}/{{ tinc_instance.network }}/hosts/{{ tinc_host.name }}"
+                mode: '0644'
+              loop: "{{ effective_tinc_identity.instances | product(['local', 'remote']) | list }}"
+              loop_control:
+                loop_var: tinc_host_loop
+                label: "{{ tinc_host_loop.0.interface }} {{ tinc_host_loop.1 }}"
+              vars:
+                tinc_instance: "{{ tinc_host_loop.0 }}"
+                tinc_host: >-
+                  {{ {'name': effective_tinc_identity.name,
+                      'public_key': effective_tinc_identity.public_key}
+                     if tinc_host_loop.1 == 'local' else
+                     {'name': tinc_host_loop.0.node,
+                      'public_key': tinc_host_loop.0.public_key,
+                      'endpoint_host': tinc_host_loop.0.endpoint_host,
+                      'endpoint_port': tinc_host_loop.0.endpoint_port} }}
+
+            - name: Render Tinc interface up hook
+              delegate_to: localhost
+              ansible.builtin.template:
+                src: ../templates/tinc/tinc-up.j2
+                dest: "{{ tinc_output_dir }}/{{ tinc_instance.network }}/tinc-up"
+                mode: '0700'
+              loop: "{{ effective_tinc_identity.instances }}"
+              loop_control:
+                loop_var: tinc_instance
+                label: "{{ tinc_instance.interface }}"
+
+            - name: Install node Tinc private key into render artifact
+              delegate_to: localhost
+              ansible.builtin.copy:
+                content: "{{ tinc_secrets.private_keys[inventory_hostname] }}"
+                dest: "{{ tinc_output_dir }}/{{ tinc_instance.network }}/rsa_key.priv"
+                mode: '0600'
+              diff: false
+              no_log: true
+              loop: "{{ effective_tinc_identity.instances }}"
+              loop_control:
+                loop_var: tinc_instance
+                label: "{{ tinc_instance.interface }}"
+
+
+        - name: Seal and publish complete Tinc artifact
+          delegate_to: localhost
+          ansible.builtin.command:
+            argv:
+              - python3
+              - "{{ playbook_dir }}/../files/artifact.py"
+              - "{{ tinc_output_dir }}"
+              - --seal
+              - --node
+              - "{{ inventory_hostname }}"
+              - --kind
+              - tinc
+              - --source-root
+              - "{{ inventory_dir }}/.."
+              - --publish
+              - "{{ tinc_deploy.render_root }}/{{ inventory_hostname }}"
+      always:
+        - name: Remove temporary Tinc render directory
+          delegate_to: localhost
+          ansible.builtin.file:
+            path: "{{ tinc_render_stage.path }}"
+            state: absent

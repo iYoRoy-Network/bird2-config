@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 ANSIBLE = ROOT / "ansible"
 HOST_VARS = ANSIBLE / "host_vars"
 WIREGUARD_SECRETS = ANSIBLE / "secrets/wireguard.yml"
+TINC_SECRETS = ANSIBLE / "secrets/tinc.yml"
 INVENTORIES = (ANSIBLE / "inventory.yml", ANSIBLE / "inventory.production.yml")
 
 
@@ -205,6 +206,23 @@ def generate_wireguard_key() -> tuple[str, str]:
     return private, public
 
 
+def generate_tinc_key() -> tuple[str, str]:
+    """Generate an RSA identity in the PEM format accepted by tinc host files."""
+    if not shutil.which("openssl"):
+        raise RuntimeError("The `openssl` command is required to generate Tinc RSA keys.")
+    with tempfile.TemporaryDirectory(prefix="tinc-key-") as temporary:
+        private_path = Path(temporary) / "rsa_key.priv"
+        subprocess.run(
+            ["openssl", "genrsa", "-traditional", "-out", str(private_path), "3072"],
+            check=True, text=True, capture_output=True,
+        )
+        public = subprocess.run(
+            ["openssl", "rsa", "-in", str(private_path), "-RSAPublicKey_out"],
+            check=True, text=True, capture_output=True,
+        ).stdout
+        return private_path.read_text(), public
+
+
 def append_inventory_host(path: Path, hostname: str, management_host: str | None, local: bool) -> None:
     hosts = inventory_hosts(path)
     if hostname in hosts:
@@ -235,6 +253,80 @@ def write_private_key(ref: str, private_key: str) -> None:
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
+
+
+def write_tinc_private_key(node_name: str, private_key: str) -> None:
+    current = load_yaml(TINC_SECRETS) if TINC_SECRETS.exists() else {}
+    secrets_map = current.setdefault("tinc_secrets", {}).setdefault("private_keys", {})
+    if node_name in secrets_map:
+        raise ValueError(f"Tinc secret already exists for node: {node_name}")
+    secrets_map[node_name] = private_key
+    TINC_SECRETS.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=".tinc-", dir=TINC_SECRETS.parent, text=True)
+    try:
+        with os.fdopen(fd, "w") as stream:
+            yaml.safe_dump(current, stream, sort_keys=False, allow_unicode=False)
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, TINC_SECRETS)
+        os.chmod(TINC_SECRETS, 0o600)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def add_tinc_identity(node_name: str) -> None:
+    """Add a Tinc identity to an existing node without reformatting its YAML."""
+    node_path = HOST_VARS / node_name / "node.yml"
+    if not node_path.is_file():
+        raise ValueError(f"Node metadata not found: {node_path}")
+    original = node_path.read_text()
+    parsed = load_yaml(node_path)
+    node = parsed.get("node")
+    if not isinstance(node, dict):
+        raise ValueError(f"Missing node mapping in {node_path}")
+    if (node.get("tinc") or {}).get("public_key"):
+        raise ValueError(f"Tinc public key already exists for node: {node_name}")
+    secrets_map = load_yaml(TINC_SECRETS).get("tinc_secrets", {}).get("private_keys", {}) if TINC_SECRETS.exists() else {}
+    if node_name in secrets_map:
+        raise ValueError(f"Tinc secret already exists for node: {node_name}")
+
+    private_key, public_key = generate_tinc_key()
+    public_lines = public_key.strip().splitlines()
+    block = "  tinc:\n    public_key: |\n" + "".join(
+        "      " + line + "\n" for line in public_lines
+    )
+    match = re.search(r"(?m)^  peering:", original)
+    updated = original[:match.start()] + block + original[match.start():] if match else original.rstrip() + "\n" + block
+    if not isinstance(load_yaml_text(updated).get("node"), dict):
+        raise ValueError(f"Could not safely update {node_path}")
+
+    mode = node_path.stat().st_mode & 0o777
+    node_fd, node_tmp = tempfile.mkstemp(prefix=".node-tinc-", dir=node_path.parent, text=True)
+    try:
+        with os.fdopen(node_fd, "w") as stream:
+            stream.write(updated)
+        os.chmod(node_tmp, mode)
+        node_secrets_snapshot = node_path.read_bytes()
+        tinc_secret_snapshot = TINC_SECRETS.read_bytes() if TINC_SECRETS.exists() else None
+        os.replace(node_tmp, node_path)
+        try:
+            write_tinc_private_key(node_name, private_key)
+        except Exception:
+            node_path.write_bytes(node_secrets_snapshot)
+            if tinc_secret_snapshot is None:
+                TINC_SECRETS.unlink(missing_ok=True)
+            else:
+                TINC_SECRETS.write_bytes(tinc_secret_snapshot)
+                os.chmod(TINC_SECRETS, 0o600)
+            raise
+    finally:
+        if os.path.exists(node_tmp):
+            os.unlink(node_tmp)
+    print(f"Added Tinc identity for {node_name}; public key is stored in node.yml and private key in ansible/secrets/tinc.yml.")
+
+
+def load_yaml_text(content: str):
+    return yaml.safe_load(content) or {}
 
 
 def scaffold(args: argparse.Namespace) -> Path:
@@ -278,6 +370,7 @@ def scaffold(args: argparse.Namespace) -> Path:
     ipaddress.IPv6Network(allocation_prefix)
     token = make_token(allocation_prefix, existing_public_addresses(), args.token)
     private_key, public_key = generate_wireguard_key()
+    tinc_private_key, tinc_public_key = generate_tinc_key()
     key_ref = f"{args.name}/default"
     node = {
         "name": args.name,
@@ -286,6 +379,7 @@ def scaffold(args: argparse.Namespace) -> Path:
         "node_id": node_id,
         "geo": {"region": geo_region, "country": country},
         "wireguard": node_wireguard_config(public_key, endpoint),
+        "tinc": {"public_key": tinc_public_key},
         "node_token": token,
     }
     if prefix:
@@ -301,10 +395,14 @@ def scaffold(args: argparse.Namespace) -> Path:
     existing_secrets = load_yaml(WIREGUARD_SECRETS).get("wireguard_secrets", {}).get("private_keys", {})
     if key_ref in existing_secrets:
         raise ValueError(f"WireGuard secret reference already exists: {key_ref}")
+    existing_tinc_secrets = load_yaml(TINC_SECRETS).get("tinc_secrets", {}).get("private_keys", {}) if TINC_SECRETS.exists() else {}
+    if args.name in existing_tinc_secrets:
+        raise ValueError(f"Tinc secret already exists for node: {args.name}")
 
     if args.dry_run:
         print(f"Would create node={args.name} tier={tier} region={region} node_id={node_id}")
         print(f"token={token} public_key={public_key}")
+        print("tinc RSA public identity generated")
         print(f"wireguard_endpoint={endpoint or '(not configured)'} management_host={management_host or '(local)'}")
         print(f"public_ipv6_prefix={prefix or '(legacy derived: ' + allocation_prefix + ')'}")
         print("Dry run: no files or secrets were modified.")
@@ -313,6 +411,7 @@ def scaffold(args: argparse.Namespace) -> Path:
     inventory_snapshots = {path: path.read_text() for path in INVENTORIES}
     secret_snapshot = WIREGUARD_SECRETS.read_bytes()
     secret_mode = WIREGUARD_SECRETS.stat().st_mode & 0o777
+    tinc_secret_snapshot = TINC_SECRETS.read_bytes() if TINC_SECRETS.exists() else None
     node_dir.mkdir(parents=True)
     try:
         for filename, data in files.items():
@@ -320,12 +419,18 @@ def scaffold(args: argparse.Namespace) -> Path:
         for path in INVENTORIES:
             append_inventory_host(path, args.name, management_host, args.local)
         write_private_key(key_ref, private_key)
+        write_tinc_private_key(args.name, tinc_private_key)
     except Exception:
         shutil.rmtree(node_dir, ignore_errors=True)
         for path, content in inventory_snapshots.items():
             path.write_text(content)
         WIREGUARD_SECRETS.write_bytes(secret_snapshot)
         os.chmod(WIREGUARD_SECRETS, secret_mode)
+        if tinc_secret_snapshot is None:
+            TINC_SECRETS.unlink(missing_ok=True)
+        else:
+            TINC_SECRETS.write_bytes(tinc_secret_snapshot)
+            os.chmod(TINC_SECRETS, 0o600)
         raise
     return node_dir
 
@@ -336,8 +441,12 @@ def main() -> int:
     parser.add_argument("--token", help="Optional 1-4 digit hexadecimal node token")
     parser.add_argument("--local", action="store_true", help="Mark node as local-only systemd-networkd deployment")
     parser.add_argument("--dry-run", action="store_true", help="Validate inputs and show the generated identity without writing files")
+    parser.add_argument("--add-tinc-identity", metavar="NODE", help="Generate and store a Tinc identity for an existing node")
     args = parser.parse_args()
     try:
+        if args.add_tinc_identity:
+            add_tinc_identity(args.add_tinc_identity)
+            return 0
         if not args.name:
             args.name = prompt_text("Node name (for example roam01)")
         if not args.token:

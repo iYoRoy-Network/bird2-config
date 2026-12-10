@@ -11,5 +11,6 @@
 - name: Expose normalized transport and session lists
   ansible.builtin.set_fact:
     effective_wireguard_interfaces: "{{ effective_intent.wireguard_interfaces }}"
+    effective_tinc_identity: "{{ effective_intent.tinc_identity | default(none) }}"
     effective_intra_ibgp_sessions: "{{ effective_intent.intra_ibgp_sessions }}"
     effective_dn42_peer_sessions: "{{ effective_intent.dn42_peer_sessions }}"

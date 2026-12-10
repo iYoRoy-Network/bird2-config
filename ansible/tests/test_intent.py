@@ -242,6 +242,49 @@ class IntentTests(unittest.TestCase):
         with self.assertRaisesRegex(AnsibleFilterError, "does not match node.wireguard.public_key"):
             INTENT.materialize_intent(hosts["node-a"], hosts, "node-a", defaults)
 
+    def test_tinc_is_opt_in_and_materializes_one_interface_per_peer(self):
+        hosts = {
+            "fra01-de": {
+                "node": {"tier": 1, "region": 2, "node_id": 1,
+                         "wireguard": {"endpoint_host": "a.example", "public_key": "wg-a"},
+                         "tinc": {"public_key": "tinc-a"}},
+                "intra": {"auto_confed_peers": [{"node": "fra03-de", "transport": "tinc",
+                                                   "tinc": {"listen_port": 25001}}]},
+            },
+            "fra03-de": {
+                "node": {"tier": 1, "region": 2, "node_id": 3,
+                         "wireguard": {"endpoint_host": "b.example", "public_key": "wg-b"},
+                         "tinc": {"public_key": "tinc-b"}},
+                "intra": {"auto_confed_peers": [{"node": "fra01-de", "transport": "tinc",
+                                                   "tinc": {"listen_port": 25003}}]},
+            },
+        }
+        defaults = intent_defaults()
+        intent = INTENT.materialize_intent(hosts["fra01-de"], hosts, "fra01-de", defaults)
+        self.assertEqual(intent["wireguard_interfaces"], [])
+        self.assertEqual(intent["tinc_identity"]["public_key"], "tinc-a")
+        instance = intent["tinc_identity"]["instances"][0]
+        self.assertEqual(instance["interface"], "intra_fra03")
+        self.assertEqual(instance["node"], "fra03_de")
+        self.assertEqual(instance["network"], "bird2pair_fra01_de_fra03_de")
+        self.assertEqual(instance["listen_port"], 25001)
+        self.assertEqual(instance["endpoint_host"], "b.example")
+        self.assertEqual(instance["endpoint_port"], 25003)
+        self.assertEqual(intent["intra_ibgp_sessions"][0]["neighbor"]["interface"], "intra_fra03")
+
+        hosts["fra03-de"]["intra"]["auto_confed_peers"][0]["transport"] = "wireguard"
+        with self.assertRaisesRegex(AnsibleFilterError, "transport mismatch"):
+            INTENT.materialize_intent(hosts["fra01-de"], hosts, "fra01-de", defaults)
+
+        hosts["fra03-de"]["intra"]["auto_confed_peers"][0]["transport"] = "tinc"
+        hosts["fra01-de"]["node"]["wireguard"].pop("endpoint_host")
+        hosts["fra01-de"]["intra"]["auto_confed_peers"][0]["tinc"]["passive"] = False
+        hosts["fra03-de"]["intra"]["auto_confed_peers"][0]["tinc"]["passive"] = True
+        nat_intent = INTENT.materialize_intent(hosts["fra03-de"], hosts, "fra03-de", defaults)
+        nat_instance = nat_intent["tinc_identity"]["instances"][0]
+        self.assertFalse(nat_instance["connect_to"])
+        self.assertIsNone(nat_instance["endpoint_host"])
+
     def test_regional_aggregates_use_continent_export_communities(self):
         domains = yaml.safe_load((ROOT / "ansible/group_vars/all/domains.yml").read_text())
         communities = domains["iana_global"]["export_to_continent_communities"]

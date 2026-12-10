@@ -2,6 +2,17 @@ intra:
   flapalerted:
     enabled: true
   auto_confed_peers:
+    - node: hkg01-hk
+      transport: tinc
+      tinc:
+        listen_port: 25003
+      bgp:
+        ipv4:
+          import_policy: full
+          export_policy: full
+        ipv6:
+          import_policy: full
+          export_policy: full
     - node: hkg02-hk
       wireguard:
         fwmark: '4242'

@@ -1,0 +1,204 @@
+- name: Deploy Tinc point-to-point services
+  hosts: bird_nodes
+  gather_facts: false
+  strategy: free
+  become: "{{ deploy.become | default(false) }}"
+  vars:
+    tinc_output_dir: "{{ tinc_deploy.render_root }}/{{ inventory_hostname }}"
+  tasks:
+    - name: Skip hosts when Tinc deployment is disabled
+      ansible.builtin.meta: end_host
+      when: not (tinc_deploy.enabled | default(false) | bool)
+
+    - name: Materialize domain intent variables
+      ansible.builtin.include_tasks: ../tasks/materialize-domain-intent.yml
+
+    - name: Record desired Tinc peer networks
+      ansible.builtin.set_fact:
+        desired_tinc_networks: "{{ effective_tinc_identity.instances | default([]) | map(attribute='network') | list }}"
+
+    - name: Verify Tinc artifact before deployment
+      ansible.builtin.include_tasks: ../tasks/verify-artifact.yml
+      vars:
+        artifact_dir: "{{ tinc_output_dir }}"
+        artifact_kind: tinc
+
+    - name: End after local verification in check mode
+      ansible.builtin.meta: end_host
+      when: ansible_check_mode | bool
+
+    - name: Check rendered Tinc artifact directory
+      delegate_to: localhost
+      become: false
+      ansible.builtin.stat:
+        path: "{{ tinc_output_dir }}"
+      register: rendered_tinc_dir
+
+    - name: Require rendered Tinc artifact directory
+      ansible.builtin.assert:
+        that:
+          - rendered_tinc_dir.stat.exists
+          - rendered_tinc_dir.stat.isdir
+        fail_msg: "Render {{ inventory_hostname }} Tinc configs first with render-tinc.yml."
+
+    - name: Require systemd for Tinc peers
+      ansible.builtin.assert:
+        quiet: true
+        that:
+          - deploy.service_manager | default('systemd') == 'systemd'
+        fail_msg: "Tinc deployment currently requires systemd on {{ inventory_hostname }}."
+      when: effective_tinc_identity is not none
+
+    - name: Install tinc package when this node has Tinc peers
+      ansible.builtin.package:
+        name: tinc
+        state: present
+      when: effective_tinc_identity is not none
+
+    - name: Read installed Tinc version
+      ansible.builtin.command: tincd --version
+      register: tinc_version
+      changed_when: false
+      when: effective_tinc_identity is not none
+
+    - name: Require the RSA-compatible Tinc 1.0 protocol
+      ansible.builtin.assert:
+        quiet: true
+        that:
+          - tinc_version.stdout is search('1\.0\.')
+        fail_msg: >-
+          This Tinc configuration uses an RSA identity and requires tinc 1.0.x.
+          Tinc 1.1 defaults to SPTPS and needs an Ed25519 identity.
+      when: effective_tinc_identity is not none
+
+    - name: Ensure Tinc configuration root exists
+      ansible.builtin.file:
+        path: /etc/tinc
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      when: effective_tinc_identity is not none
+
+    - name: Install isolated Tinc peer systemd template
+      ansible.builtin.template:
+        src: ../templates/tinc/tinc-peer@.service.j2
+        dest: /etc/systemd/system/tinc-peer@.service
+        owner: root
+        group: root
+        mode: '0644'
+      register: tinc_unit
+      when: effective_tinc_identity is not none
+
+    - name: Reload systemd after installing Tinc peer template
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+      when:
+        - effective_tinc_identity is not none
+        - tinc_unit.changed
+
+    - name: Install each Tinc peer instance configuration
+      ansible.builtin.copy:
+        src: "{{ tinc_output_dir }}/{{ tinc_instance.network }}/"
+        dest: "/etc/tinc/{{ tinc_instance.network }}/"
+        owner: root
+        group: root
+        directory_mode: '0755'
+      diff: false
+      no_log: true
+      register: tinc_config_copy
+      loop: "{{ effective_tinc_identity.instances | default([]) }}"
+      loop_control:
+        loop_var: tinc_instance
+        label: "{{ tinc_instance.interface }}"
+
+    - name: Set Tinc configuration directory permissions
+      ansible.builtin.file:
+        path: "/etc/tinc/{{ tinc_instance.network }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      loop: "{{ effective_tinc_identity.instances | default([]) }}"
+      loop_control:
+        loop_var: tinc_instance
+        label: "{{ tinc_instance.interface }}"
+
+    - name: Protect Tinc private keys
+      ansible.builtin.file:
+        path: "/etc/tinc/{{ tinc_instance.network }}/rsa_key.priv"
+        owner: root
+        group: root
+        mode: '0600'
+      loop: "{{ effective_tinc_identity.instances | default([]) }}"
+      loop_control:
+        loop_var: tinc_instance
+        label: "{{ tinc_instance.interface }}"
+
+    - name: Make Tinc interface hooks executable
+      ansible.builtin.file:
+        path: "/etc/tinc/{{ tinc_instance.network }}/tinc-up"
+        owner: root
+        group: root
+        mode: '0755'
+      loop: "{{ effective_tinc_identity.instances | default([]) }}"
+      loop_control:
+        loop_var: tinc_instance
+        label: "{{ tinc_instance.interface }}"
+
+    - name: Ensure Tinc peer instances are enabled and started
+      ansible.builtin.systemd_service:
+        name: "tinc-peer@{{ tinc_instance.network }}.service"
+        enabled: true
+        state: started
+      loop: "{{ effective_tinc_identity.instances | default([]) }}"
+      loop_control:
+        loop_var: tinc_instance
+        label: "{{ tinc_instance.interface }}"
+
+    - name: Restart Tinc peer instances with changed configuration
+      ansible.builtin.systemd_service:
+        name: "tinc-peer@{{ tinc_instance.network }}.service"
+        state: restarted
+      loop: "{{ effective_tinc_identity.instances | default([]) }}"
+      loop_control:
+        loop_var: tinc_instance
+        label: "{{ tinc_instance.interface }}"
+      when: >-
+        (tinc_config_copy.results | selectattr('item.network', 'equalto', tinc_instance.network)
+         | map(attribute='changed') | first | default(false)) | bool
+
+    - name: Check for an existing Tinc configuration root
+      ansible.builtin.stat:
+        path: /etc/tinc
+      register: tinc_config_root
+
+    - name: Find previously deployed Tinc peer instances
+      ansible.builtin.find:
+        paths: /etc/tinc
+        file_type: directory
+        patterns: 'bird2pair_*'
+        recurse: false
+      register: existing_tinc_dirs
+      when: tinc_config_root.stat.isdir | default(false)
+
+    - name: Stop and disable removed Tinc peer instances
+      ansible.builtin.systemd_service:
+        name: "tinc-peer@{{ tinc_dir.path | basename }}.service"
+        enabled: false
+        state: stopped
+      loop: "{{ existing_tinc_dirs.files | default([]) }}"
+      loop_control:
+        loop_var: tinc_dir
+        label: "{{ tinc_dir.path | basename }}"
+      when: tinc_dir.path | basename not in desired_tinc_networks
+
+    - name: Remove configuration for removed Tinc peer instances
+      ansible.builtin.file:
+        path: "{{ tinc_dir.path }}"
+        state: absent
+      loop: "{{ existing_tinc_dirs.files | default([]) }}"
+      loop_control:
+        loop_var: tinc_dir
+        label: "{{ tinc_dir.path | basename }}"
+      when: tinc_dir.path | basename not in desired_tinc_networks

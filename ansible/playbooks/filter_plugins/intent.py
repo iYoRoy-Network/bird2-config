@@ -34,6 +34,14 @@ def _confed_file_for_node(node):
     return _confed_node_label(node) + ".conf"
 
 
+def _tinc_name(node):
+    """Tinc host names allow only alphanumeric characters and underscores."""
+    name = node.replace("-", "_")
+    if not re.fullmatch(r"[A-Za-z0-9_]+", name):
+        raise AnsibleFilterError("Cannot derive a valid Tinc host name from %r" % node)
+    return name
+
+
 def _confed_protocol_for_file(filename):
     """Return a protocol ID for an explicit session when only its file is set."""
     basename = str(filename).rsplit("/", 1)[-1]
@@ -206,6 +214,83 @@ def _intra_listen_port(owner, peer, hostvars, intra_global):
     return 10000 + peer_as % 10000
 
 
+def _tinc_listen_port(owner, peer, hostvars, intra_global):
+    settings = peer.get("tinc", {})
+    if not isinstance(settings, dict):
+        raise AnsibleFilterError("Invalid intra Tinc settings for %s" % owner)
+    if "listen_port" in settings:
+        try:
+            port = int(settings["listen_port"])
+        except (TypeError, ValueError) as exc:
+            raise AnsibleFilterError("Invalid intra Tinc listen_port for %s" % owner) from exc
+    else:
+        if owner in intra_global.get("tinc_listen_port_manual_nodes", []):
+            raise AnsibleFilterError("Intra Tinc node %s requires an explicit listen_port" % owner)
+        remote = hostvars.get(peer.get("node"), {})
+        node = remote.get("node")
+        if not isinstance(node, dict):
+            raise AnsibleFilterError("Cannot derive intra Tinc port: missing node metadata for %s" % peer.get("node"))
+        port = 20000 + _intra_confed_as(node, intra_global) % 10000
+    if not 1 <= port <= 65535:
+        raise AnsibleFilterError("Invalid intra Tinc listen_port for %s" % owner)
+    return port
+
+
+def _tinc_peer_config(owner, peer, remote, hostvars, intra_global):
+    """Resolve one intra peer's Tinc host identity and TCP endpoint."""
+    remote_tinc = remote.get("node", {}).get("tinc", {})
+    if not isinstance(remote_tinc, dict) or not remote_tinc.get("public_key"):
+        raise AnsibleFilterError("Set node.tinc.public_key for Tinc intra peer %s" % peer["node"])
+    local_tinc = hostvars.get(owner, {}).get("node", {}).get("tinc", {})
+    if not isinstance(local_tinc, dict) or not local_tinc.get("public_key"):
+        raise AnsibleFilterError("Set node.tinc.public_key for Tinc node %s" % owner)
+    endpoint_host = remote_tinc.get("endpoint_host") or remote.get("node", {}).get("wireguard", {}).get("endpoint_host")
+    settings = peer.get("tinc", {})
+    if not isinstance(settings, dict):
+        raise AnsibleFilterError("Invalid intra Tinc settings for %s" % owner)
+    if "passive" in settings and not isinstance(settings["passive"], bool):
+        raise AnsibleFilterError("Tinc passive must be boolean for %s" % owner)
+    passive = bool(settings.get("passive", False))
+    if not endpoint_host and not passive:
+        raise AnsibleFilterError("Set node.tinc.endpoint_host or node.wireguard.endpoint_host for %s" % peer["node"])
+    local_port = _tinc_listen_port(owner, peer, hostvars, intra_global)
+    reciprocal_peer = next(entry for entry in remote["intra"]["auto_confed_peers"]
+                           if entry["node"] == owner)
+    remote_settings = reciprocal_peer.get("tinc", {})
+    if not isinstance(remote_settings, dict):
+        raise AnsibleFilterError("Invalid reciprocal Tinc settings for %s" % peer["node"])
+    if "passive" in remote_settings and not isinstance(remote_settings["passive"], bool):
+        raise AnsibleFilterError("Tinc passive must be boolean for %s" % peer["node"])
+    if passive and remote_settings.get("passive", False):
+        raise AnsibleFilterError("Both ends of Tinc link %s <-> %s cannot be passive" % (owner, peer["node"]))
+    remote_port = _tinc_listen_port(peer["node"], reciprocal_peer,
+                                    hostvars, intra_global)
+    names = sorted((_tinc_name(owner), _tinc_name(peer["node"])))
+    network = "bird2pair_" + "_".join(names)
+    try:
+        mtu = int(peer.get("tinc", {}).get("mtu", 1300))
+    except (TypeError, ValueError) as exc:
+        raise AnsibleFilterError("Invalid intra Tinc MTU for %s" % owner) from exc
+    if not 576 <= mtu <= 9000:
+        raise AnsibleFilterError("Intra Tinc MTU for %s must be between 576 and 9000" % owner)
+    try:
+        remote_mtu = int(remote_settings.get("mtu", 1300))
+    except (TypeError, ValueError) as exc:
+        raise AnsibleFilterError("Invalid reciprocal Tinc MTU for %s" % peer["node"]) from exc
+    if mtu != remote_mtu:
+        raise AnsibleFilterError("Tinc MTU mismatch for %s <-> %s: %s != %s" %
+                                 (owner, peer["node"], mtu, remote_mtu))
+    return {"node": _tinc_name(peer["node"]), "inventory_node": peer["node"],
+            "public_key": remote_tinc["public_key"],
+            "local_name": _tinc_name(owner), "network": network,
+            "interface": _confed_interface_for_node(peer["node"]),
+            "listen_port": local_port, "endpoint_host": endpoint_host,
+            "endpoint_port": remote_port,
+            "mtu": mtu,
+            "connect_to": not passive,
+            "tcp_only": True}
+
+
 def irr_queries(iana):
     queries = {}
     for role, key in (("downstream", "downstreams"), ("peer", "peers")):
@@ -243,7 +328,7 @@ def materialize_intent(config, hostvars, hostname, defaults):
     """Build transport interfaces and internal sessions without mutating input."""
     intra, dn42, wireguard = (config.get(name, {}) for name in ("intra", "dn42", "wireguard"))
     intra_global = defaults.get("intra_global", {})
-    interfaces, sessions, dn42_peer_sessions = [], [], []
+    interfaces, sessions, dn42_peer_sessions, tinc_peers = [], [], [], []
     for peer in intra.get("auto_confed_peers", []):
         remote = hostvars.get(peer["node"])
         if remote is None:
@@ -252,37 +337,47 @@ def materialize_intent(config, hostvars, hostname, defaults):
                       if entry["node"] == hostname]
         if len(reciprocal) != 1:
             raise AnsibleFilterError("Expected one reciprocal link %s -> %s" % (peer["node"], hostname))
+        transport = peer.get("transport", "wireguard")
+        remote_transport = reciprocal[0].get("transport", "wireguard")
+        if transport not in {"wireguard", "tinc"}:
+            raise AnsibleFilterError("Unknown intra transport %r for %s" % (transport, peer["node"]))
+        if remote_transport != transport:
+            raise AnsibleFilterError("Intra transport mismatch %s -> %s: %s != %s" %
+                                     (hostname, peer["node"], transport, remote_transport))
+        if transport == "tinc":
+            tinc_peers.append(_tinc_peer_config(hostname, peer, remote, hostvars, intra_global))
+            peer_interface = _confed_interface_for_node(peer["node"])
+        else:
+            peer_interface = _confed_interface_for_node(peer["node"])
         peer_wireguard = peer.get("wireguard", {})
         if not isinstance(peer_wireguard, dict):
             raise AnsibleFilterError("Invalid intra WireGuard settings for %s" % hostname)
-        remote_wireguard = remote.get("node", {}).get("wireguard", {})
-        if not isinstance(remote_wireguard, dict):
-            raise AnsibleFilterError("Invalid node.wireguard settings for intra peer %s" % peer["node"])
-        remote_public_key = remote_wireguard.get("public_key")
-        if not remote_public_key:
-            raise AnsibleFilterError(
-                "Set node.wireguard.public_key for intra peer %s" % peer["node"])
-        configured_public_key = peer_wireguard.get("public_key")
-        if configured_public_key and configured_public_key != remote_public_key:
-            raise AnsibleFilterError(
-                "Intra peer %s public_key does not match node.wireguard.public_key" % peer["node"])
-        wg = {**defaults["intra"], **peer_wireguard, "public_key": remote_public_key}
-        wg["listen_port"] = _intra_listen_port(hostname, peer, hostvars, intra_global)
-        endpoint_host = remote_wireguard.get("endpoint_host")
-        endpoint = wg.get("endpoint")
-        if endpoint is None and not wg.get("passive", False):
-            if not endpoint_host:
-                raise AnsibleFilterError("Set node.wireguard.endpoint_host or explicit endpoint for %s" % peer["node"])
-            if ":" in endpoint_host:
-                endpoint_host = "[" + endpoint_host.strip("[]") + "]"
-            remote_port = _intra_listen_port(peer["node"], reciprocal[0], hostvars, intra_global)
-            endpoint = "%s:%s" % (endpoint_host, remote_port)
-        tunnel_peer = {key: wg[key] for key in ("public_key", "allowed_ips", "endpoints", "persistent_keepalive", "preshared_key_ref") if key in wg}
-        if endpoint and not wg.get("passive", False):
-            tunnel_peer["endpoint"] = endpoint
-        peer_interface = _confed_interface_for_node(peer["node"])
-        interface = {key: wg[key] for key in ("address_mode", "listen_port", "table", "post_up", "fwmark", "mtu", "private_key_ref", "pre_up", "pre_down", "post_down", "address") if key in wg}
-        interfaces.append({**interface, "name": peer_interface, "peer": tunnel_peer})
+        if transport == "wireguard":
+            remote_wireguard = remote.get("node", {}).get("wireguard", {})
+            if not isinstance(remote_wireguard, dict):
+                raise AnsibleFilterError("Invalid node.wireguard settings for intra peer %s" % peer["node"])
+            remote_public_key = remote_wireguard.get("public_key")
+            if not remote_public_key:
+                raise AnsibleFilterError("Set node.wireguard.public_key for intra peer %s" % peer["node"])
+            configured_public_key = peer_wireguard.get("public_key")
+            if configured_public_key and configured_public_key != remote_public_key:
+                raise AnsibleFilterError("Intra peer %s public_key does not match node.wireguard.public_key" % peer["node"])
+            wg = {**defaults["intra"], **peer_wireguard, "public_key": remote_public_key}
+            wg["listen_port"] = _intra_listen_port(hostname, peer, hostvars, intra_global)
+            endpoint_host = remote_wireguard.get("endpoint_host")
+            endpoint = wg.get("endpoint")
+            if endpoint is None and not wg.get("passive", False):
+                if not endpoint_host:
+                    raise AnsibleFilterError("Set node.wireguard.endpoint_host or explicit endpoint for %s" % peer["node"])
+                if ":" in endpoint_host:
+                    endpoint_host = "[" + endpoint_host.strip("[]") + "]"
+                remote_port = _intra_listen_port(peer["node"], reciprocal[0], hostvars, intra_global)
+                endpoint = "%s:%s" % (endpoint_host, remote_port)
+            tunnel_peer = {key: wg[key] for key in ("public_key", "allowed_ips", "endpoints", "persistent_keepalive", "preshared_key_ref") if key in wg}
+            if endpoint and not wg.get("passive", False):
+                tunnel_peer["endpoint"] = endpoint
+            interface = {key: wg[key] for key in ("address_mode", "listen_port", "table", "post_up", "fwmark", "mtu", "private_key_ref", "pre_up", "pre_down", "post_down", "address") if key in wg}
+            interfaces.append({**interface, "name": peer_interface, "peer": tunnel_peer})
         bgp = {**(peer.get("bgp") or {}),
                "file": _confed_file_for_node(peer["node"]),
                "protocol": _confed_protocol_for_node(peer["node"])}
@@ -325,7 +420,15 @@ def materialize_intent(config, hostvars, hostname, defaults):
     protocols = [{"protocol": session["protocol"]}
                  for peer in dn42_peer_sessions for session in peer["sessions"]]
     unique(protocols, "protocol", "DN42 protocol")
-    return {"wireguard_interfaces": interfaces, "intra_ibgp_sessions": sessions,
+    unique(tinc_peers, "listen_port", "Tinc listen port")
+    tinc_identity = None
+    if tinc_peers:
+        local_tinc = hostvars.get(hostname, {}).get("node", {}).get("tinc", {})
+        tinc_identity = {"name": _tinc_name(hostname), "public_key": local_tinc["public_key"],
+                         "instances": tinc_peers}
+    return {"wireguard_interfaces": interfaces, "tinc_peers": tinc_peers,
+            "tinc_identity": tinc_identity,
+            "intra_ibgp_sessions": sessions,
             "dn42_peer_sessions": dn42_peer_sessions}
 
 

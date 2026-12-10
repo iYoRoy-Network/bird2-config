@@ -1,0 +1,14 @@
+[Unit]
+Description=Tinc point-to-point tunnel %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/tincd --no-detach --net=%i
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target

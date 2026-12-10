@@ -1,0 +1,10 @@
+Name = {{ tinc_instance.local_name }}
+Interface = {{ tinc_instance.interface }}
+DeviceType = tun
+Mode = hub
+Port = {{ tinc_instance.listen_port }}
+PrivateKeyFile = /etc/tinc/{{ tinc_instance.network }}/rsa_key.priv
+{% if tinc_instance.connect_to %}
+ConnectTo = {{ tinc_instance.node }}
+{% endif %}
+PMTUDiscovery = yes

@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+ip link set dev "$INTERFACE" mtu {{ tinc_instance.mtu }}
+ip -6 address add {{ derived_intra_lla }}/64 dev "$INTERFACE"
+ip link set dev "$INTERFACE" up

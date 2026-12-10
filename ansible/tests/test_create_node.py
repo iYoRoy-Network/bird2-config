@@ -45,6 +45,11 @@ class NodeScaffoldTests(unittest.TestCase):
             {"public_key": "public-key", "endpoint_host": "vpn.example.net"},
         )
 
+    def test_tinc_identity_keys_use_native_rsa_pem_formats(self):
+        private, public = CREATE_NODE.generate_tinc_key()
+        self.assertTrue(private.startswith("-----BEGIN RSA PRIVATE KEY-----"))
+        self.assertTrue(public.startswith("-----BEGIN RSA PUBLIC KEY-----"))
+
     def test_geo_choices_are_constrained_by_internal_region_and_geo_region(self):
         geo = {
             "geo_region": {"EUROPE": 41, "ASIA_EAST": 52},

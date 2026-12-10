@@ -8,7 +8,7 @@ Run the interactive scaffold from the repository root:
 
 Omit `--local` to choose between a remote node and a local-only controller
 interactively. `--dry-run` gathers and validates the inputs, generates a
-temporary WireGuard identity, and prints the proposed allocation without
+temporary WireGuard and Tinc identities, and prints the proposed allocation without
 writing node files, inventory entries, or secrets.
 
 The script adds a host to both inventories and creates baseline files under
@@ -16,10 +16,21 @@ The script adds a host to both inventories and creates baseline files under
 internal region, chooses a unique 16-bit token against known public IPv6
 addresses, and creates a WireGuard keypair with `wg`. The private key is added
 to the ignored `ansible/secrets/wireguard.yml` with mode `0600`; only the public
-key is written to `node.yml`. Baseline module files include their common keys;
+key is written to `node.yml`. The Tinc RSA private key is added to the ignored
+`ansible/secrets/tinc.yml` with mode `0600`; its public PEM is written to
+`node.yml` under `node.tinc.public_key`. Baseline module files include their common keys;
 unconfigured scalar values are blank, lists are empty, and optional modules
 are disabled. A few fields with meaningful omission semantics, such as a
 NAT-only endpoint or an unallocated public prefix, remain absent.
+
+For an existing node, generate and store its Tinc identity with:
+
+```sh
+.venv/bin/python ansible/scripts/create_node.py --add-tinc-identity fra01-de
+```
+
+This adds only `node.tinc.public_key` and the matching private key in
+`ansible/secrets/tinc.yml`.
 
 The geographic region and country menus use the current registry in
 `ansible/group_vars/all/geo.yml`. If a location is missing, add it to that
@@ -45,6 +56,17 @@ management host. A peer that should not initiate a connection to a NATed node
 must set `wireguard.passive: true`; the NATed node can initiate toward peers
 with reachable endpoints.
 
-`wg` and the repository's Python dependencies (including PyYAML) must be
-installed. The script refuses to overwrite existing host directories or
-inventory hosts.
+`wg`, `openssl`, and the repository's Python dependencies (including PyYAML)
+must be installed. The script refuses to overwrite existing host directories
+or inventory hosts.
+
+To move one intra link to Tinc, set `transport: tinc` and a per-peer
+`tinc.listen_port` on both reciprocal entries. Both nodes need their generated
+Tinc identity and reachable endpoint configuration; for a NATed endpoint,
+mark the NAT-side peer `tinc.passive: true` so the reachable side initiates.
+The full `site.yml` workflow renders and manages one `tinc-peer@...` systemd
+service and TUN interface per selected peer. Permit the configured listener TCP port
+through the node firewall before deploying. This initial integration targets
+Tinc 1.0.x and its RSA identity; Tinc 1.1 uses SPTPS by default and requires an
+additional Ed25519 identity, so deployment rejects it until that key model is
+implemented.

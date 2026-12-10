@@ -1,0 +1,4 @@
+{% if tinc_host.endpoint_host is defined and tinc_host.endpoint_host %}Address = {{ tinc_host.endpoint_host }}
+Port = {{ tinc_host.endpoint_port }}
+{% endif %}TCPOnly = yes
+{{ tinc_host.public_key | trim }}

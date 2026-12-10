@@ -81,6 +81,21 @@ Automatic intra peers reference that key through their node name; do not copy
 the remote key into each peer entry. The separate `node.peering.publickey`
 field remains part of the external peering metadata.
 
+Intra links default to WireGuard. Set `transport: tinc` on both reciprocal
+`auto_confed_peers` entries to select Tinc for that link only; its BIRD session
+uses the corresponding per-peer `intra_<peer>` TUN. Tinc identity material is
+node-scoped (`node.tinc.public_key` plus `tinc_secrets.private_keys[<node>]`),
+while the service, listener port, and MTU are per peer. `tinc.listen_port` is
+derived from the remote confederation ASN unless explicitly set; NAT nodes can
+be listed in `intra_global.tinc_listen_port_manual_nodes`. Set
+`tinc.passive: true` on a node that cannot accept an inbound connection, so its
+reachable peer initiates the TCP connection. Tinc deployment installs the
+package only on nodes with at least one selected Tinc peer and manages each
+peer as a separate `tinc@<pair>` systemd service. Allow each configured Tinc
+listener port through the node's TCP firewall; this deployment does not manage
+firewall rules. The current key model targets Tinc 1.0.x RSA identities;
+deployment rejects Tinc 1.1 until its additional Ed25519 identity is managed.
+
 `wireguard.standalone_interfaces` is for transports independent of managed
 peers. It remains supported and is validated alongside generated interfaces.
 Duplicate names, ports, protocols, session files, missing reciprocal intra
