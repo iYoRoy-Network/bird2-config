@@ -1,0 +1,31 @@
+[Unit]
+Description = BIRD Exporter
+After = network.target bird.service
+
+[Service]
+Type = idle
+DynamicUser = yes
+Group = bird
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~memfd_create
+MemoryDenyWriteExecute=yes
+RestrictNamespaces=yes
+Restart = on-failure
+RestartSec = 30s
+ExecStart = /usr/local/bin/bird_exporter -bird.v2 -bird.socket /var/run/bird/bird.ctl -web.listen-address {{ external_exporters.bird.listen_address }}
+
+[Install]
+WantedBy = multi-user.target

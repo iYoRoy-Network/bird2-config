@@ -1,0 +1,29 @@
+[Unit]
+Description = Node Exporter
+After = network.target
+
+[Service]
+Type = idle
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=full
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=~memfd_create
+MemoryDenyWriteExecute=yes
+RestrictNamespaces=yes
+Restart = on-failure
+RestartSec = 30s
+BindReadOnlyPaths=/var/run/dbus/system_bus_socket
+ExecStart = /usr/local/bin/node_exporter --web.listen-address={{ external_exporters.node.listen_address }}
+
+[Install]
+WantedBy = multi-user.target

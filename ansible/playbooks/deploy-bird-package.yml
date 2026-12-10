@@ -1,0 +1,67 @@
+---
+- name: Install a local BIRD Debian package on one node
+  hosts: bird_nodes
+  gather_facts: true
+  become: "{{ deploy.become | default(false) }}"
+  vars:
+    # Relative to the repository root; override with -e bird_deb_source_dir=...
+    bird_deb_source_dir: "external"
+    bird_deb_file_pattern: "bird2_*.deb"
+  tasks:
+    - name: Require exactly one selected production node
+      ansible.builtin.assert:
+        that:
+          - ansible_play_hosts_all | length == 1
+          - ansible_host is defined
+          - ansible_host != 'CHANGEME'
+          - ansible_connection | default('ssh') != 'local'
+          - ansible_distribution == 'Debian'
+          - ansible_distribution_major_version == '13'
+          - ansible_architecture == 'x86_64'
+        fail_msg: >-
+          Select exactly one remote amd64 Debian 13 node with --limit and use
+          the production inventory before installing the trixie BIRD package.
+
+    - name: Find the BIRD package on the controller
+      delegate_to: localhost
+      become: false
+      ansible.builtin.find:
+        paths: "{{ playbook_dir }}/../../{{ bird_deb_source_dir }}"
+        patterns: "{{ bird_deb_file_pattern }}"
+        file_type: file
+        recurse: false
+      register: bird_deb_files
+
+    - name: Require exactly one matching BIRD package
+      ansible.builtin.assert:
+        that:
+          - bird_deb_files.files | length == 1
+        fail_msg: >-
+          Expected exactly one {{ bird_deb_file_pattern }} in
+          {{ bird_deb_source_dir }}, found {{ bird_deb_files.files | length }}.
+
+    - name: Create temporary package staging directory
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: bird2-package-
+      register: bird_deb_staging
+
+    - name: Install package and remove staged file
+      block:
+        - name: Copy BIRD package to the target
+          ansible.builtin.copy:
+            src: "{{ bird_deb_files.files[0].path }}"
+            dest: "{{ bird_deb_staging.path }}/{{ bird_deb_files.files[0].path | basename }}"
+            mode: "0644"
+
+        - name: Install BIRD package and dependencies
+          ansible.builtin.apt:
+            deb: "{{ bird_deb_staging.path }}/{{ bird_deb_files.files[0].path | basename }}"
+            state: present
+
+      always:
+        - name: Remove temporary package staging directory
+          ansible.builtin.file:
+            path: "{{ bird_deb_staging.path }}"
+            state: absent
+          when: bird_deb_staging.path is defined

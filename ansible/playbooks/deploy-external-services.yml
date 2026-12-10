@@ -1,0 +1,233 @@
+---
+- name: Deploy external monitoring services
+  hosts: bird_nodes
+  gather_facts: true
+  become: "{{ deploy.become | default(false) }}"
+  vars:
+    external_artifact_dir: "{{ playbook_dir }}/../../external"
+    external_exporters:
+      bird_lgproxy:
+        port: 8000
+      wireguard:
+        listen_address: "{{ derived_intra_loopback_v4 }}"
+        port: 9586
+      bird:
+        listen_address: "{{ derived_intra_loopback_v4 }}:9324"
+        port: 9324
+      node:
+        listen_address: "{{ derived_intra_loopback_v4 }}:9100"
+        port: 9100
+  tasks:
+    - name: Require exactly one selected production node
+      ansible.builtin.assert:
+        that:
+          - ansible_play_hosts_all | length == 1
+          - ansible_host is defined
+          - ansible_host != 'CHANGEME'
+          - ansible_connection | default('ssh') != 'local'
+          - deploy.service_manager | default('systemd') == 'systemd'
+          - ansible_architecture == 'x86_64'
+        fail_msg: >-
+          Select exactly one remote amd64 node with --limit, use the production
+          inventory, and ensure the node uses systemd.
+
+    - name: Derive node addressing variables
+      ansible.builtin.include_tasks: ../tasks/derive-node-addressing.yml
+
+    - name: Verify pinned external artifacts on the controller
+      delegate_to: localhost
+      become: false
+      ansible.builtin.command:
+        argv:
+          - sha256sum
+          - --check
+          - SHA256SUMS
+        chdir: "{{ external_artifact_dir }}"
+      changed_when: false
+      check_mode: false
+
+    - name: Stage and install external monitoring services
+      block:
+        - name: Create temporary staging directory
+          ansible.builtin.tempfile:
+            state: directory
+            prefix: external-services-
+          register: external_stage
+
+        - name: Copy release archives to the node
+          ansible.builtin.copy:
+            src: "{{ external_artifact_dir }}/{{ item }}"
+            dest: "{{ external_stage.path }}/{{ item }}"
+            mode: "0644"
+          loop:
+            - bird-lgproxy-go-v1.4.7-linux-amd64.tar.gz
+            - wireguard_exporter-v0.3.0-x86_64-linux-musl.tar.gz
+            - bird_exporter_1.5.0_linux_amd64.tar.gz
+            - node_exporter-1.12.1.linux-amd64.tar.gz
+
+        - name: Create archive extraction directories
+          ansible.builtin.file:
+            path: "{{ external_stage.path }}/{{ item }}"
+            state: directory
+            mode: "0755"
+          loop:
+            - bird-lgproxy
+            - wireguard-exporter
+            - bird-exporter
+            - node-exporter
+
+        - name: Extract release archives
+          ansible.builtin.unarchive:
+            src: "{{ external_stage.path }}/{{ item.archive }}"
+            dest: "{{ external_stage.path }}/{{ item.directory }}"
+            remote_src: true
+          loop:
+            - archive: bird-lgproxy-go-v1.4.7-linux-amd64.tar.gz
+              directory: bird-lgproxy
+            - archive: wireguard_exporter-v0.3.0-x86_64-linux-musl.tar.gz
+              directory: wireguard-exporter
+            - archive: bird_exporter_1.5.0_linux_amd64.tar.gz
+              directory: bird-exporter
+            - archive: node_exporter-1.12.1.linux-amd64.tar.gz
+              directory: node-exporter
+
+        - name: Ensure the local binary directory exists
+          ansible.builtin.file:
+            path: /usr/local/bin
+            state: directory
+            mode: "0755"
+
+        - name: Install bird-lg proxy binary
+          ansible.builtin.copy:
+            src: "{{ external_stage.path }}/bird-lgproxy/bird-lgproxy-go"
+            dest: /usr/local/bin/bird-lgproxy-go
+            remote_src: true
+            owner: root
+            group: root
+            mode: "0755"
+          notify: Restart bird-lgproxy
+
+        - name: Install WireGuard exporter binary
+          ansible.builtin.copy:
+            src: "{{ external_stage.path }}/wireguard-exporter/wireguard_exporter"
+            dest: /usr/local/bin/wireguard_exporter
+            remote_src: true
+            owner: root
+            group: root
+            mode: "0755"
+          notify: Restart wireguard exporter
+
+        - name: Install BIRD exporter binary
+          ansible.builtin.copy:
+            src: "{{ external_stage.path }}/bird-exporter/bird_exporter"
+            dest: /usr/local/bin/bird_exporter
+            remote_src: true
+            owner: root
+            group: root
+            mode: "0755"
+          notify: Restart BIRD exporter
+
+        - name: Install node exporter binary
+          ansible.builtin.copy:
+            src: "{{ external_stage.path }}/node-exporter/node_exporter-1.12.1.linux-amd64/node_exporter"
+            dest: /usr/local/bin/node_exporter
+            remote_src: true
+            owner: root
+            group: root
+            mode: "0755"
+          notify: Restart node exporter
+
+        - name: Install systemd unit files
+          ansible.builtin.template:
+            src: "../templates/external/{{ item.template }}"
+            dest: "/etc/systemd/system/{{ item.unit }}"
+            owner: root
+            group: root
+            mode: "0644"
+          loop:
+            - template: bird-lgproxy.service.j2
+              unit: bird-lgproxy.service
+              handler: Restart bird-lgproxy
+            - template: wireguard_exporter.service.j2
+              unit: wireguard_exporter.service
+              handler: Restart wireguard exporter
+            - template: bird_exporter.service.j2
+              unit: bird_exporter.service
+              handler: Restart BIRD exporter
+            - template: node_exporter.service.j2
+              unit: node_exporter.service
+              handler: Restart node exporter
+          notify:
+            - Reload systemd units
+            - "{{ item.handler }}"
+
+        - name: Reload systemd manager configuration
+          ansible.builtin.systemd_service:
+            daemon_reload: true
+
+        - name: Apply changed service and binary files before health checks
+          ansible.builtin.meta: flush_handlers
+
+        - name: Enable and start external monitoring services
+          ansible.builtin.systemd_service:
+            name: "{{ item }}"
+            enabled: true
+            state: started
+          loop:
+            - bird-lgproxy.service
+            - wireguard_exporter.service
+            - bird_exporter.service
+            - node_exporter.service
+
+        - name: Verify exporter metrics endpoints
+          ansible.builtin.uri:
+            url: "http://{{ derived_intra_loopback_v4 }}:{{ item }}/metrics"
+            status_code: 200
+            return_content: false
+          loop:
+            - "{{ external_exporters.wireguard.port }}"
+            - "{{ external_exporters.bird.port }}"
+            - "{{ external_exporters.node.port }}"
+          register: external_metrics_check
+          until: external_metrics_check.status | default(0) == 200
+          retries: 5
+          delay: 2
+
+        - name: Verify BIRD Looking Glass proxy listener
+          ansible.builtin.wait_for:
+            host: "{{ derived_intra_loopback_v4 }}"
+            port: "{{ external_exporters.bird_lgproxy.port }}"
+            state: started
+            timeout: 15
+
+      always:
+        - name: Remove temporary staging directory
+          ansible.builtin.file:
+            path: "{{ external_stage.path }}"
+            state: absent
+          when: external_stage.path is defined
+
+  handlers:
+    - name: Reload systemd units
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+
+    - name: Restart bird-lgproxy
+      ansible.builtin.systemd_service:
+        name: bird-lgproxy.service
+        state: restarted
+
+    - name: Restart wireguard exporter
+      ansible.builtin.systemd_service:
+        name: wireguard_exporter.service
+        state: restarted
+
+    - name: Restart BIRD exporter
+      ansible.builtin.systemd_service:
+        name: bird_exporter.service
+        state: restarted
+
+    - name: Restart node exporter
+      ansible.builtin.systemd_service:
+        name: node_exporter.service
+        state: restarted

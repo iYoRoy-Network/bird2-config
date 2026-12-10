@@ -1,0 +1,31 @@
+[Unit]
+Description = Wireguard Exporter
+After = network.target
+
+[Service]
+Type = idle
+DynamicUser = true
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK
+CapabilityBoundingSet=CAP_NET_ADMIN
+AmbientCapabilities=CAP_NET_ADMIN
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~memfd_create
+MemoryDenyWriteExecute=yes
+RestrictNamespaces=yes
+Restart = on-failure
+RestartSec = 30s
+ExecStart = /usr/local/bin/wireguard_exporter -l {{ external_exporters.wireguard.listen_address }}
+
+[Install]
+WantedBy = multi-user.target

@@ -1,0 +1,23 @@
+[Unit]
+Description = BIRD Looking Glass Proxy
+After = network.target bird.service
+
+[Service]
+Type = idle
+DynamicUser=yes
+Group=bird
+CapabilityBoundingSet = CAP_NET_RAW
+AmbientCapabilities = CAP_NET_RAW
+InaccessiblePaths=/etc/shadow /etc/gshadow /etc/passwd /etc/group /root /home /var/log
+InaccessiblePaths=/etc/bird
+ProtectSystem = strict
+ReadWritePaths = /var/run/bird
+PrivateTmp = yes
+PrivateDevices = yes
+NoNewPrivileges = yes
+Restart = on-failure
+RestartSec = 30s
+ExecStart = /usr/local/bin/bird-lgproxy-go
+
+[Install]
+WantedBy = multi-user.target
